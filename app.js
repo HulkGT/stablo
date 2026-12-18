@@ -202,8 +202,6 @@ async function adminPanel(){
       return '<div class="invrow"><b>'+esc(u.name)+'</b><small>'+esc(u.email)+(u.admin?' · administrator':'')+(u.blocked?' · zaključan':'')+'</small>'+
         (u.admin?'':'<button class="btn quiet" data-a="ublock" data-s="'+esc(u.id)+'" data-v="'+(u.blocked?'unblock':'block')+'">'+(u.blocked?'Otključaj':'Zaključaj')+'</button>')+
         '<button class="btn quiet" data-a="ureset" data-s="'+esc(u.id)+'">Kod za lozinku</button></div>' }).join('')+
-    '<div class="sec">Prijenos</div><p class="hint">Jednom: preuzmi stablo i fotografije iz starog otvorenog spremnika na zaštićeni poslužitelj.</p>'+
-    '<button class="btn full" data-a="migrate">Prenesi iz starog spremnika</button>'+
     '<div class="acts"><button class="btn primary full" data-a="cancel">Gotovo</button></div>';
   m.innerHTML=h;
 }
@@ -709,11 +707,11 @@ function askFilter(){
     '<div class="sec">Podsjetnik</div>'+
     '<p class="hint">Rođendani iz popisa idu u kalendar na mobitelu, s podsjetnikom dan prije. Nove osobe dođu kad ovo ponoviš.</p>'+
     '<button class="btn full" data-a="ics">Rođendani u moj kalendar</button>'+
-    '<div class="acts"><button class="btn full" data-a="allf">Pokaži sve</button>'+
-    '<button class="btn primary full" data-a="cancel">Gotovo</button></div>'+
     '<div class="sec">Račun</div><p class="hint">Prijavljen/a kao <b>'+esc(AUTH&&AUTH.user?AUTH.user.name:'')+'</b>'+(isAdmin()?' · administrator':'')+'</p>'+
     (isAdmin()?'<button class="btn full" data-a="admin">Administracija: pozivnice i članovi</button>':'')+
-    '<button class="btn quiet full" data-a="logout">Odjava</button>';
+    '<button class="btn quiet full" data-a="logout">Odjava</button>'+
+    '<div class="acts"><button class="btn full" data-a="allf">Pokaži sve</button>'+
+    '<button class="btn primary full" data-a="cancel">Gotovo</button></div>';
   m.hidden=false; syncOverlay(); m._save=null; syncHist();
 }
 

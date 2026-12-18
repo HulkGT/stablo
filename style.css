@@ -55,6 +55,8 @@ button{font:inherit;color:inherit}
   padding:calc(14px + env(safe-area-inset-top)) max(16px,env(safe-area-inset-left,0px))
           calc(28px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-right,0px))}
 .sheet>*,.modal>*{max-width:520px;margin-left:auto;margin-right:auto}
+/* breite Bildschirme: ganzer Inhalt als eine mittige Spalte (Einzelregeln mit margin ueberschreiben sonst die Mitte) */
+@media (min-width:600px){.sheet,.modal{padding-left:calc(50% - 260px);padding-right:calc(50% - 260px)}}
 .modal{z-index:50}
 .grip{position:sticky;top:0}
 .grip{display:flex;align-items:center;justify-content:flex-end;margin:0 0 10px;background:none;
