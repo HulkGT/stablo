@@ -200,3 +200,14 @@ h4{font-family:var(--serif);font-size:1.2rem;margin:4px 0 0}
 details.adm{margin-top:28px;border-top:1px solid rgba(156,122,60,.3);padding-top:12px}
 details.adm summary{color:var(--ink2);font-size:.86rem;cursor:pointer}
 details.adm input{margin:8px 0}
+/* Prijava */
+.wel.auth{z-index:80}
+.authin label{width:100%;text-align:left;margin:0}
+.authin input{width:100%;margin-top:5px;padding:14px;font-size:1.05rem;border:1px solid #cdbf9f;border-radius:12px;background:#fffdf7;color:inherit;font-family:inherit}
+.authin input:focus{outline:2px solid var(--seal);outline-offset:1px}
+.autherr{color:#9b2c1c!important;font-weight:600}
+input[type=email],input[type=password]{font-family:inherit}
+.invrow{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;padding:10px 0;border-bottom:1px solid rgba(0,0,0,.08)}
+.invrow input{flex:1 1 100%;font-size:.8rem;padding:8px;border:1px solid #cdbf9f;border-radius:8px;background:#fffdf7}
+.invrow small{flex:1 1 auto;color:var(--ink2)}
+.invrow b{flex:1 1 100%}

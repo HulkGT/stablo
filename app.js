@@ -3,10 +3,9 @@
 (function(){
 'use strict';
 
-var LS='rodoslov.doc', LQ='rodoslov.queue', LW='rodoslov.welcome', LM='korijeni.me', LF='korijeni.filter';
+var LS='korijeni.doc', LQ='rodoslov.queue', LW='rodoslov.welcome', LM='korijeni.me', LF='korijeni.filter';
 var ME=null, FILTER=null, HIDE=null, LH='korijeni.hide', LA='korijeni.admin';
-function adminKey(){ try{ return localStorage.getItem(LA)||'' }catch(e){ return '' } }
-var CFG=window.CFG||{}, LABEL=60, VER='2.0', WINDOW=14;
+var CFG=window.CFG||{}, LABEL=60, VER='3.0', WINDOW=14;
 var state={people:[],couples:[]}, L=null, z=1, sel=null, stamp=null, busy=false, empty=false, fresh={};
 
 var $=function(id){return document.getElementById(id)};
@@ -48,15 +47,19 @@ function doOp(op,msg){
   render(); if(msg) toast(msg); push();
 }
 
-/* ---------- zajednički spremnik ---------- */
-function on(){ return CFG.url && CFG.key }
-function head(extra){
-  var h={apikey:CFG.key,'Content-Type':'application/json'};
-  if(/^ey/.test(CFG.key)) h.Authorization='Bearer '+CFG.key;   // stari anon ključ; novi ide samo kao apikey
-  for(var k in extra) h[k]=extra[k];
-  return h;
+/* ---------- zajednički spremnik (poslužitelj s prijavom) ---------- */
+var LAU='korijeni.auth', AUTH=jget(LAU,null);
+function on(){ return !!(CFG.server && AUTH && AUTH.token) }
+function isAdmin(){ return !!(AUTH&&AUTH.user&&AUTH.user.admin) }
+function adminKey(){ return isAdmin() }
+async function srv(path,opt){
+  opt=opt||{};
+  var h={'Content-Type':'application/json'}; if(AUTH&&AUTH.token) h.Authorization='Bearer '+AUTH.token;
+  var r=await fetch(CFG.server+path,{method:opt.method||'GET',headers:h,body:opt.body?JSON.stringify(opt.body):undefined});
+  var j=null; try{ j=await r.json() }catch(e){}
+  if(r.status===401 && AUTH){ logout(true); throw new Error('NO_SESSION') }
+  return {ok:r.ok,status:r.status,j:j||{}};
 }
-function api(q,opt){ return fetch(CFG.url+'/rest/v1/'+CFG.table+q,opt) }
 function setSync(txt,ok){
   var el=$('sync');
   if(!txt){ el.hidden=true; return }
@@ -66,21 +69,32 @@ function setSync(txt,ok){
 async function pull(force){
   if(!on()) return;
   try{
-    var r=await api('?id=eq.1&select=updated_at',{headers:head()});
-    var j=await r.json();
-    if(!j||!j[0]) return;
-    if(!force && j[0].updated_at===stamp) return;
-    var r2=await api('?id=eq.1&select=data,updated_at',{headers:head()});
-    var j2=await r2.json();
-    if(j2&&j2[0]) stamp=j2[0].updated_at;
-    var d=(j2&&j2[0])?j2[0].data:null;
-    if(!d||!d.people||!d.people.length){ empty=true; return }   // spremnik je još prazan
+    var r=await srv('/tree/doc'+(!force&&stamp?'?since='+stamp:''));
+    if(!r.ok||r.j.same) return;
+    stamp=r.j.updated||null;
+    var d=r.j.data;
+    if(!d||!d.people||!d.people.length){ empty=true; return }
     empty=false;
     var q=jget(LQ,[]);
-    state=d;
+    state=d; if(!state.couples) state.couples=[];
     q.forEach(function(op){ applyOp(state,op) });      // vlastite neposlane promjene zadrži
     saveLocal(); render(); setSync('',true);
   }catch(e){ /* bez mreže radimo dalje */ }
+}
+async function upPhotos(q){                     // nove slike najprije na poslužitelj, u stablu ostaje samo kratka oznaka
+  for(var i=0;i<q.length;i++){
+    var op=q[i]; if(op.t!=='p') continue;
+    var L2=[op.p.ph].concat(op.p.px||[]), ch=false;
+    for(var k=0;k<L2.length;k++){
+      if(L2[k] && String(L2[k]).indexOf('data:')===0){
+        var r=await srv('/tree/img',{method:'POST',body:{data:L2[k]}});
+        if(!r.ok) throw new Error('IMG');
+        L2[k]='w:'+r.j.id; ch=true;
+      }
+    }
+    if(ch){ if('ph' in op.p) op.p.ph=L2[0]||null; if(op.p.px) op.p.px=L2.slice(1); }
+  }
+  return q;
 }
 async function push(){
   if(!on() || busy) return;
@@ -88,61 +102,156 @@ async function push(){
   var sending=q.length;                       // sve što stigne u međuvremenu ostaje u redu
   busy=true;
   try{
-    var r=await api('?id=eq.1&select=data,updated_at',{headers:head()});
-    var j=await r.json();
-    var rem=(j&&j[0])?j[0].data:null;
-    var cur=(rem&&rem.people&&rem.people.length)?rem
-          :{people:state.people.slice(),couples:state.couples.slice()};  // prazan spremnik: kreni od svog stabla
-    var ts=j&&j[0]?j[0].updated_at:null;
+    q=await upPhotos(q); var all=jget(LQ,[]); jset(LQ,q.concat(all.slice(sending)));
+    var r=await srv('/tree/doc');
+    var rem=r.j.data;
+    var cur=(rem&&rem.people&&rem.people.length)?rem:{people:state.people.slice(),couples:(state.couples||[]).slice()};
+    if(!cur.couples) cur.couples=[];
     q.forEach(function(op){ applyOp(cur,op) });
-    var u=await api('?id=eq.1'+(ts?'&updated_at=eq.'+encodeURIComponent(ts):''),{
-      method:'PATCH',
-      headers:head({Prefer:'return=representation'}),
-      body:JSON.stringify(Object.assign({data:cur,updated_at:new Date().toISOString()}, adminKey()?{admin_key:adminKey()}:{}))
-    });
-    var res=await u.json();
-    if(!u.ok){                                     // poslužitelj je odbio (npr. brisanje bez dopuštenja)
-      var msg=(res&&(res.message||res.hint))||'';
-      jset(LQ,[]); busy=false;
-      toast(/administrator/i.test(msg)?'Brisati može samo administrator.':'Promjena nije spremljena.');
+    var u=await srv('/tree/doc',{method:'PUT',body:{data:cur,base:r.j.updated||0}});
+    if(u.status===409){ busy=false; return setTimeout(push,1200); }       // netko je bio brži
+    if(!u.ok){
+      jset(LQ,jget(LQ,[]).slice(sending)); busy=false;
+      toast(u.j.error==='DELETE_ADMIN_ONLY'?'Brisati može samo administrator.':'Promjena nije spremljena.');
       return pull(true);
     }
-    if(!res||!res.length){ busy=false; return setTimeout(push,1500); }   // netko je bio brži
     var rest=jget(LQ,[]).slice(sending);
-    state=res[0].data; stamp=res[0].updated_at;
+    state=u.j.data; stamp=u.j.updated;
     rest.forEach(function(op){ applyOp(state,op) });
     jset(LQ,rest); saveLocal(); render();
     setSync('Spremljeno za sve',true);
     if(rest.length){ busy=false; return push() }
   }catch(e){
-    setSync('Nema veze — spremljeno na mobitelu, poslat ću kasnije');
+    if(on()) setSync('Nema veze — spremljeno na mobitelu, poslat ću kasnije');
   }
   busy=false;
 }
+async function seedUp(){ return }                  // početno stablo dolazi prijenosom iz starog spremnika (administrator)
 
-async function seedUp(){                 // prvi put: pošalji cijelo stablo u spremnik
-  if(!on()) return;
+/* ---------- prijava ---------- */
+async function kdf(email,pass){
+  var te=new TextEncoder(), base=await crypto.subtle.importKey('raw',te.encode(pass),'PBKDF2',false,['deriveBits']);
+  var bits=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:te.encode('korijeni|'+email.trim().toLowerCase()),iterations:310000},base,256);
+  return btoa(String.fromCharCode.apply(null,new Uint8Array(bits)));
+}
+function invParam(){ try{ return new URLSearchParams(location.search).get('pozivnica')||'' }catch(e){ return '' } }
+var authView=null;
+function drawAuth(view,msg){
+  authView=view||authView||(invParam()?'reg':'login');
+  var inv=invParam(), v=authView, h='<div class="welin authin"><img class="wellogo" src="icon-192.png" alt=""><h2>Korijeni</h2>';
+  if(v==='login') h+='<p>Naše obiteljsko stablo. Prijavi se svojim e-mailom i lozinkom.</p>'+
+    '<label>E-mail<input type="email" id="a_e" autocomplete="username"></label><label>Lozinka<input type="password" id="a_p" autocomplete="current-password"></label>'+
+    '<button class="welbig" data-u="login">Prijava</button>'+
+    '<button class="welghost" data-u="v_reg">Imam pozivnicu</button><button class="welghost" data-u="v_reset">Zaboravio/la sam lozinku</button>';
+  if(v==='reg') h+='<p>Pozivnica od obitelji. Jednom upiši ime, e-mail i lozinku. Poslije se samo prijavljuješ.</p>'+
+    (inv?'':'<label>Kod pozivnice<input type="text" id="a_c" autocomplete="off"></label>')+
+    '<label>Ime i prezime<input type="text" id="a_n" autocomplete="name"></label><label>E-mail<input type="email" id="a_e" autocomplete="username"></label>'+
+    '<label>Lozinka (najmanje 8 znakova)<input type="password" id="a_p" autocomplete="new-password"></label>'+
+    '<button class="welbig" data-u="reg">Pridruži se</button><button class="welghost" data-u="v_login">Već imam račun</button>';
+  if(v==='reset') h+='<p>Administrator obitelji ti daje kod. S njim postaviš novu lozinku.</p>'+
+    '<label>E-mail<input type="email" id="a_e" autocomplete="username"></label><label>Kod od administratora<input type="text" id="a_c" autocomplete="off"></label>'+
+    '<label>Nova lozinka<input type="password" id="a_p" autocomplete="new-password"></label>'+
+    '<button class="welbig" data-u="reset">Spremi novu lozinku</button><button class="welghost" data-u="v_login">Natrag na prijavu</button>';
+  if(msg) h+='<p class="autherr">'+esc(msg)+'</p>';
+  h+='<p class="hint">Stablo vide samo prijavljeni članovi obitelji.</p></div>';
+  var w=$('auth'); w.innerHTML=h; w.hidden=false;
+}
+var AERR={WRONG_LOGIN:'E-mail ili lozinka nisu točni.',TOO_MANY:'Previše pokušaja. Pokušaj za 15 minuta.',BAD_INVITE:'Pozivnica ne vrijedi ili je istekla.',EXISTS:'Taj e-mail već ima račun. Prijavi se.',BLOCKED:'Pristup je zaključan. Javi se administratoru.',WRONG_CODE:'Kod nije točan ili je istekao.',BAD_REQUEST:'Provjeri upisane podatke.'};
+async function authGo(kind){
+  var e=(($('a_e')||{}).value||'').trim().toLowerCase(), pw=($('a_p')||{}).value||'';
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) return drawAuth(null,'Upiši ispravan e-mail.');
+  if(pw.length<(kind==='login'?1:8)) return drawAuth(null,kind==='login'?'Upiši lozinku.':'Lozinka treba najmanje 8 znakova.');
+  var body={email:e,auth:await kdf(e,pw)}, path='/tree/login';
+  if(kind==='reg'){ body.name=(($('a_n')||{}).value||'').trim(); body.invite=invParam()||(($('a_c')||{}).value||'').trim(); if(!body.name) return drawAuth(null,'Upiši svoje ime.'); path='/tree/register' }
+  if(kind==='reset'){ body.code=(($('a_c')||{}).value||'').trim(); path='/tree/reset' }
+  var r; try{ r=await srv(path,{method:'POST',body:body}) }catch(x){ return drawAuth(null,'Nema veze s poslužiteljem.') }
+  if(!r.ok) return drawAuth(null,AERR[r.j.error]||'Nije uspjelo.');
+  AUTH={token:r.j.token,user:r.j.user}; jset(LAU,AUTH);
+  ME=AUTH.user.name; try{ localStorage.setItem(LM,ME) }catch(x){}
+  if(invParam()) try{ history.replaceState(null,'',location.pathname+location.hash) }catch(x){}
+  $('auth').hidden=true; startSync();
+}
+function logout(expired){
+  if(AUTH&&!expired) srv('/tree/logout',{method:'POST'}).catch(function(){});
+  AUTH=null; try{ [LAU,LS,LQ].forEach(function(k){ localStorage.removeItem(k) }) }catch(e){}
+  state={people:[],couples:[]}; stamp=null; render();
+  drawAuth('login',expired?'Prijava je istekla. Prijavi se ponovno.':null);
+}
+$('auth').addEventListener('click',function(e){
+  var b=e.target.closest('[data-u]'); if(!b) return; var u=b.dataset.u;
+  if(u.indexOf('v_')===0) return drawAuth(u.slice(2));
+  b.disabled=true; b.textContent='…'; authGo(u);
+});
+$('auth').addEventListener('keydown',function(e){ if(e.key==='Enter'){ var b=$('auth').querySelector('.welbig'); if(b) b.click() } });
+
+/* ---------- administracija ---------- */
+async function adminPanel(){
+  var m=$('modal');
+  m.innerHTML='<div class="grip"><button class="close" data-a="cancel" aria-label="Zatvori">&times;</button></div><h4>Administracija</h4><p class="hint">Učitavam…</p>';
+  m.hidden=false; syncOverlay(); m._save=null; syncHist();
+  var iv=await srv('/tree/admin/invites'), us=await srv('/tree/admin/users');
+  var nowT=Date.now(), base=location.origin+location.pathname;
+  var inv=(iv.j.invites||[]).filter(function(x){ return !x.revoked && x.expires>nowT });
+  var h='<div class="grip"><button class="close" data-a="cancel" aria-label="Zatvori">&times;</button></div><h4>Administracija</h4>'+
+    '<div class="sec">Pozivnice</div><p class="hint">Pošalji poveznicu obitelji (npr. u WhatsApp grupu). Tko je otvori, može se jednom registrirati.</p>'+
+    inv.map(function(x){ var link=base+'?pozivnica='+encodeURIComponent(x.code);
+      return '<div class="invrow"><input readonly value="'+esc(link)+'"><small>vrijedi do '+new Date(x.expires).toLocaleDateString('hr-HR')+' · korištena '+x.uses+'×</small>'+
+        '<button class="btn" data-a="invcopy" data-s="'+esc(link)+'">Kopiraj</button><button class="btn quiet" data-a="invdel" data-s="'+esc(x.code)+'">Poništi</button></div>' }).join('')+
+    '<button class="btn full" data-a="invnew">Nova pozivnica (14 dana)</button>'+
+    '<div class="sec">Članovi</div>'+(us.j.users||[]).map(function(u){
+      return '<div class="invrow"><b>'+esc(u.name)+'</b><small>'+esc(u.email)+(u.admin?' · administrator':'')+(u.blocked?' · zaključan':'')+'</small>'+
+        (u.admin?'':'<button class="btn quiet" data-a="ublock" data-s="'+esc(u.id)+'" data-v="'+(u.blocked?'unblock':'block')+'">'+(u.blocked?'Otključaj':'Zaključaj')+'</button>')+
+        '<button class="btn quiet" data-a="ureset" data-s="'+esc(u.id)+'">Kod za lozinku</button></div>' }).join('')+
+    '<div class="sec">Prijenos</div><p class="hint">Jednom: preuzmi stablo i fotografije iz starog otvorenog spremnika na zaštićeni poslužitelj.</p>'+
+    '<button class="btn full" data-a="migrate">Prenesi iz starog spremnika</button>'+
+    '<div class="acts"><button class="btn primary full" data-a="cancel">Gotovo</button></div>';
+  m.innerHTML=h;
+}
+async function migrate(){
+  var O=CFG.old||{}; if(!O.url||!O.key) return toast('Stari spremnik nije postavljen.');
+  var m=$('modal'), say=function(t){ var x=m.querySelector('.migst'); if(!x){ x=document.createElement('p'); x.className='hint migst'; m.appendChild(x) } x.textContent=t };
   try{
-    var r=await api('?id=eq.1&select=data,updated_at',{headers:head()});
-    var j=await r.json(); if(!j||!j[0]) return;
-    var d=j[0].data||{};
-    if(d.people&&d.people.length){ empty=false; return }
-    var u=await api('?id=eq.1&updated_at=eq.'+encodeURIComponent(j[0].updated_at),{
-      method:'PATCH', headers:head({Prefer:'return=representation'}),
-      body:JSON.stringify({data:state,updated_at:new Date().toISOString()})
-    });
-    var res=await u.json();
-    if(res&&res.length){ stamp=res[0].updated_at; empty=false; saveLocal(); setSync('Stablo je sada kod svih',true) }
-  }catch(e){}
+    say('Čitam staro stablo…');
+    var r=await fetch(O.url+'/rest/v1/'+(O.table||'tree')+'?id=eq.1&select=data',{headers:{apikey:O.key}});
+    var j=await r.json(); var d=j&&j[0]&&j[0].data; if(!d||!d.people||!d.people.length) return say('Staro stablo je prazno ili nedostupno.');
+    d=JSON.parse(JSON.stringify(d)); if(!d.couples) d.couples=[]; delete d.mem;
+    var refs=[]; d.people.forEach(function(p){ [p.ph].concat(p.px||[]).forEach(function(v){ if(v) refs.push(v) }) });
+    var map={}, n=0, fail=0;
+    for(var i=0;i<refs.length;i++){
+      var v=refs[i]; if(map[v]) continue; say('Fotografije: '+(++n)+' / '+refs.length);
+      try{
+        var data, id;
+        if(String(v).indexOf('data:')===0){ data=v; var u=await srv('/tree/img',{method:'POST',body:{data:v}}); if(!u.ok) throw 0; map[v]='w:'+u.j.id; continue }
+        var key=String(v).replace(/^photos\//,'').replace(/\.jpg$/,''); if(/^w:/.test(key)){ map[v]=key; continue }
+        var url=String(v).indexOf('http')===0?v:O.url+'/storage/v1/object/public/foto/seed/'+key+'.jpg';
+        var bl=await (await fetch(url)).blob();
+        data=await new Promise(function(res){ var fr=new FileReader(); fr.onload=function(){ res(fr.result) }; fr.readAsDataURL(bl) });
+        id='s_'+key.replace(/[^\w-]/g,'').slice(0,50);
+        var u2=await srv('/tree/admin/img',{method:'POST',body:{id:id,data:String(data).replace(/^data:[^,]*,/,'')}}); if(!u2.ok) throw 0;
+        map[v]='w:'+id;
+      }catch(x){ fail++; map[v]=null }
+    }
+    d.people.forEach(function(p){ var a=[p.ph].concat(p.px||[]).map(function(v){ return v?map[v]:null }).filter(Boolean); p.ph=a[0]||null; p.px=a.slice(1) });
+    say('Spremam stablo…');
+    var cur=await srv('/tree/doc'); var w=await srv('/tree/doc',{method:'PUT',body:{data:d,base:cur.j.updated||0}});
+    if(!w.ok) return say('Spremanje nije uspjelo ('+(w.j.error||w.status)+').');
+    jset(LQ,[]); state=w.j.data; stamp=w.j.updated; saveLocal(); render();
+    say('Gotovo: '+d.people.length+' osoba, '+(n-fail)+' fotografija'+(fail?', '+fail+' nije uspjelo':'')+'.');
+  }catch(e){ say('Prijenos nije uspio: '+(e&&e.message||e)) }
+}
+function startSync(){
+  pull(true).then(push);
+  if(!startSync.t) startSync.t=setInterval(function(){ if(!document.hidden) pull() },20000);
 }
 
 /* ---------- crtanje ---------- */
-var FOTO=(CFG.url||'')+'/storage/v1/object/public/foto/seed/';
-function photoUrl(v){                 // 'x' ili 'photos/x.jpg' -> adresa u Supabase spremniku
+var FOTO=(CFG.server||'')+'/tree/img/';
+function photoUrl(v){                 // 'w:id' -> slika s poslužitelja (samo uz prijavu)
   if(!v) return null;
-  var m=/^photos\/(.+)\.jpg$/.exec(v);
-  if(m) v=m[1];
-  return (v.indexOf('data:')===0 || v.indexOf('http')===0) ? v : FOTO+v+'.jpg';
+  v=String(v);
+  if(v.indexOf('data:')===0) return v;
+  if(v.indexOf('w:')===0) return FOTO+encodeURIComponent(v.slice(2))+'?t='+encodeURIComponent((AUTH&&AUTH.token)||'');
+  return null;
 }
 function photoSrc(p){ return photoUrl(p&&p.ph) }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]}) }
@@ -397,10 +506,9 @@ function form(title,person,hint,onSave,extra){
   setTimeout(function(){ var e=$('f_n'); if(e&&!person) e.focus() },120);
 }
 function closeForm(){ $('modal').hidden=true; pendingPhotos=[] }
-function plainPhoto(src){            // adresa/put -> kratki kljuc 'x', vlastite slike ostaju kakve jesu
-  var s2=src||'', m=/^photos\/(.+)\.jpg$/.exec(s2);
-  if(m) return m[1];
-  if(s2.indexOf(FOTO)===0 && /\.jpg$/.test(s2)) return s2.slice(FOTO.length,-4);
+function plainPhoto(src){            // adresa slike -> kratka oznaka 'w:id', nove slike ostaju kakve jesu
+  var s2=String(src||'');
+  if(s2.indexOf(FOTO)===0) return 'w:'+decodeURIComponent(s2.slice(FOTO.length).split('?')[0]);
   return src;
 }
 function readForm(){
@@ -603,10 +711,9 @@ function askFilter(){
     '<button class="btn full" data-a="ics">Rođendani u moj kalendar</button>'+
     '<div class="acts"><button class="btn full" data-a="allf">Pokaži sve</button>'+
     '<button class="btn primary full" data-a="cancel">Gotovo</button></div>'+
-    '<details class="adm"><summary>Administrator</summary>'+
-    '<p class="hint">Samo administrator može brisati osobe.'+(adminKey()?' <b>Ovaj mobitel je administrator.</b>':'')+'</p>'+
-    '<input type="password" id="f_adm" placeholder="administratorski ključ" autocomplete="off">'+
-    '<button class="btn full" data-a="admset">'+(adminKey()?'Promijeni ili ukloni':'Spremi')+'</button></details>';
+    '<div class="sec">Račun</div><p class="hint">Prijavljen/a kao <b>'+esc(AUTH&&AUTH.user?AUTH.user.name:'')+'</b>'+(isAdmin()?' · administrator':'')+'</p>'+
+    (isAdmin()?'<button class="btn full" data-a="admin">Administracija: pozivnice i članovi</button>':'')+
+    '<button class="btn quiet full" data-a="logout">Odjava</button>';
   m.hidden=false; syncOverlay(); m._save=null; syncHist();
 }
 
@@ -747,7 +854,14 @@ $('modal').addEventListener('click',function(e){
   if(a==='allf'){ FILTER=null; jset(LF,null); HIDE=[]; jset(LH,[]); render(); askFilter(); return }
   if(a==='pick') return $('f_f').click();
   if(a==='ics') return icsBirthdays();
-  if(a==='admset'){ var k=($('f_adm').value||'').trim(); try{ if(k) localStorage.setItem(LA,k); else localStorage.removeItem(LA) }catch(x){} toast(k?'Administratorski ključ spremljen.':'Uklonjeno.'); return askFilter() }
+  if(a==='admin') return adminPanel();
+  if(a==='logout'){ closeTop(); return logout(false) }
+  if(a==='invnew'){ srv('/tree/admin/invites',{method:'POST',body:{days:14,note:'Pozivnica '+new Date().toLocaleDateString('hr-HR')}}).then(adminPanel); return }
+  if(a==='invdel'){ srv('/tree/admin/invite/'+encodeURIComponent(b.dataset.s),{method:'DELETE'}).then(adminPanel); return }
+  if(a==='invcopy'){ var lk=b.dataset.s; (navigator.clipboard?navigator.clipboard.writeText(lk):Promise.reject()).then(function(){ toast('Poveznica kopirana') },function(){ toast(lk) }); return }
+  if(a==='ublock'){ srv('/tree/admin/user/'+encodeURIComponent(b.dataset.s)+'/'+b.dataset.v,{method:'POST'}).then(adminPanel); return }
+  if(a==='ureset'){ srv('/tree/admin/user/'+encodeURIComponent(b.dataset.s)+'/reset',{method:'POST'}).then(function(r){ var x=document.createElement('p'); x.className='hint'; x.innerHTML='Kod za novu lozinku (vrijedi 7 dana): <b>'+esc(r.j.code||'?')+'</b>'; b.parentNode.appendChild(x) }); return }
+  if(a==='migrate'){ b.disabled=true; migrate(); return }
   if(a==='mainph'){ var mi=+b.dataset.i, mp=pendingPhotos.splice(mi,1)[0]; pendingPhotos.unshift(mp); $('f_phs').innerHTML=photoStrip(); return }
   if(a==='rmph'){ pendingPhotos.splice(+b.dataset.i,1); $('f_phs').innerHTML=photoStrip(); return }
   if(a==='save'){ var v=readForm(), f=m._save; if(f){ var r=f(v); if(r!==false) closeTop(); } return }
@@ -820,17 +934,16 @@ window.addEventListener('resize',barH);
 /* ---------- start ---------- */
 (function init(){
   barH();
+  try{ localStorage.removeItem('rodoslov.doc'); localStorage.removeItem('korijeni.admin') }catch(e){}
   var saved=jget(LS,null);
   if(saved&&saved.doc&&saved.doc.people&&saved.doc.people.length){ state=saved.doc; stamp=saved.stamp||null }
   else { state=JSON.parse(JSON.stringify(window.SEED||{v:1,people:[]})); }
   try{ ME=localStorage.getItem(LM)||null }catch(e){}
   render();
   go(location.hash==='#stablo'?'stablo':'home');
-  if(!ME) setTimeout(function(){ if($('wel').hidden) askName(true) },1200);
+  if(AUTH&&AUTH.user) ME=AUTH.user.name;
   setTimeout(function(){ if(!$('wel').hidden||$('treeview').hidden) return; toast('Povuci prstom za pomicanje · dodirni osobu za upis') },1400);
-  if(!on()) setSync('Zajednički spremnik još nije postavljen — promjene ostaju na ovom mobitelu');
-  pull(true).then(function(){ if(empty && state.people.length) return seedUp().then(push); push() });
-  setInterval(function(){ if(!document.hidden) pull() },20000);
+  if(!on()) drawAuth(invParam()?'reg':'login'); else startSync();
   setTimeout(maybeWel,500);
 })();
 })();
